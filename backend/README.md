@@ -13,7 +13,7 @@ backend/
 ├── schemas.py               # Pydantic 请求/响应模型（ChatRequest）
 ├── routers/                 # 路由层：只管协议（参数校验、状态码）
 │   ├── memories.py          # POST /upload-memory（记忆域）
-│   └── chat.py              # POST /chat（对话域）
+│   └── chat.py              # POST /chat（text/plain 流）+ GET /chat/stream（SSE 协议）
 ├── services/                # 服务层：业务逻辑
 │   ├── vector_store.py      # ChromaDB 初始化、记忆集合、search_memories 语义检索
 │   └── llm.py               # DeepSeek 客户端、系统提示词、stream_answer 流式生成
@@ -38,8 +38,9 @@ backend/
 
 | 方法 | 路径 | 说明 | 响应 |
 | ---- | ---- | ---- | ---- |
-| POST | `/upload-memory` | 上传猫咪图片（multipart）+ 备注文本 | JSON：`{code, msg, data}` |
+| POST | `/upload-memory` | 上传猫咪图片（multipart）+ 备注文本，自动解析 EXIF 拍摄时间 | JSON：`{code, msg, data}` |
 | POST | `/chat` | 传入 `{question}`，RAG 召回记忆后流式回答 | `text/plain` 流 |
+| GET | `/chat/stream?question=...` | 同上能力的 SSE 标准协议版（`data:` 帧 + `[DONE]` 结束标记） | `text/event-stream` 流 |
 | GET | `/` | 服务健康检查（含记忆条数） | JSON |
 | GET | `/docs` | Swagger 交互式文档 | - |
 
@@ -50,7 +51,8 @@ backend/
 ```
 
 - 向量化：ChromaDB 内置 all-MiniLM-L6-v2（首次使用自动下载到 `~/.cache/chroma`）；
-- 流式返回：FastAPI `StreamingResponse` 产出纯文本，前端用 `fetch + ReadableStream` 实时渲染；
+- 流式返回：两个接口共用同一套生成逻辑（`stream_answer`），仅输出协议不同——
+  `POST /chat` 直接下发纯文本分片（前端 fetch 版使用），`GET /chat/stream` 按 SSE 帧编码并支持浏览器自动重连（前端 SSE 备用方案使用）；
 - 跨域：`CORSMiddleware` 全放行（开发模式），生产部署建议收紧 `allow_origins`。
 
 ## 本地开发
@@ -77,6 +79,16 @@ python3 -m venv venv
 
 > 提示：首次调用 `/upload-memory` 时会下载向量化模型（约 83MB），
 > 若网络不畅导致请求挂起，可手动下载模型包解压到 `~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/`。
+
+## 测试
+
+```bash
+./venv/bin/python -m pytest tests/ -v
+```
+
+- 33 个用例覆盖三层：向量库 CRUD、图片工具（校验/落盘/EXIF）、API 接口（含 SSE 帧格式）；
+- 大模型调用全部 mock——测试不联网、不消耗 token、结果确定；
+- 向量库用独立测试集合 `cat_memories_test`，与真实记忆数据完全隔离，跑完自动清理。
 
 ## TODO（二期规划）
 

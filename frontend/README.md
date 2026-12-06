@@ -15,11 +15,12 @@ frontend/
 │       └── page.tsx            # /chat 路由 → 挂载 views/ChatView
 ├── views/                      # 页面级业务代码（与 app/ 同级，路由文件保持干净）
 │   ├── HomeView.tsx            # 首页：图片选择 + 备注输入 + 保存（调用 /upload-memory）
-│   └── ChatView.tsx            # 对话页：消息窗口 + 流式回答（调用 /chat）
+│   └── ChatView.tsx            # 对话页：消息窗口 + 流式回答（调用 /chat，含超时/重试兜底）
 ├── components/                 # 可复用组件
 │   └── MessageBubble.tsx       # 聊天气泡（导出 ChatMessage 类型，供多处复用）
 ├── lib/
-│   └── api.ts                  # axios 实例：后端地址、超时、统一错误提取
+│   ├── api.ts                  # axios 实例：后端地址、超时、统一错误提取
+│   └── chat-stream.ts          # 流式聊天封装：fetch 版（启用）+ SSE 版（保留备用）
 └── public/                     # 静态资源
 ```
 
@@ -39,14 +40,29 @@ frontend/
 | 路由 | 视图 | 调用接口 | 说明 |
 | ---- | ---- | -------- | ---- |
 | `/` | `HomeView` | `POST /upload-memory` | 图片以 `multipart/form-data` 上传，备注文本写入后端向量库 |
-| `/chat` | `ChatView` | `POST /chat` | 流式返回纯文本，实时渲染 |
+| `/chat` | `ChatView` | `POST /chat` | 流式返回纯文本，逐字渲染；SSE 接口（`GET /chat/stream`）保留备用 |
 
 ### 流式请求的实现说明
 
-- 后端 `/chat` 返回 `text/plain` 流式响应（FastAPI `StreamingResponse`）；
-- 浏览器端 axios 不支持读取流（`responseType: "stream"` 仅 Node.js 可用），
-  因此对话页使用原生 `fetch` + `ReadableStream` 逐块读取，其余请求走 axios；
-- 跨域由后端 `CORSMiddleware` 处理，前端无需配置代理。
+对话的流式回答封装在 `lib/chat-stream.ts`，提供同签名的两套实现，切换只换一行 import：
+
+- **fetch 版 `streamChatAnswer`（当前启用）**：
+  `fetch` + `ReadableStream` 逐块读取 `POST /chat` 的 `text/plain` 流。
+  浏览器端 axios 不支持读流（`responseType: "stream"` 仅 Node.js 可用），所以对话走原生 fetch，其余请求走 axios。
+  内置 30s 接收超时（分片间静默即中止）；支持外部 `AbortSignal`，组件卸载自动中断；
+- **SSE 版 `streamChatAnswerViaSSE`（保留未启用）**：
+  走 `GET /chat/stream`（SSE 标准协议），浏览器 `EventSource` 原生解析 + 断线自动重连（上限 3 次）。
+  如需切回，把 `ChatView` 的 import 换成本函数即可，后端接口长期保留；
+- **异常兜底 UI**：请求失败/超时后展示错误气泡 + "重试回答"按钮，一键重发上一次的问题。
+
+### 网络层：同源代理
+
+前端所有请求走 `/api/*`，由 `next.config.ts` 的 `rewrites` 转发到本地 FastAPI（`http://127.0.0.1:8000`）：
+
+- 浏览器只看到同源请求，开发环境彻底规避跨域（后端 `CORSMiddleware` 仍保留作为兜底）；
+- 手机/局域网设备访问（`http://<本机IP>:3000`）时，转发由 Next 在本机完成，不受回环地址限制；
+- **必须保持 `compress: false`**：Next 的响应 gzip 压缩会把流式小分片攒到流结束才发出，
+  导致逐字渲染失效变成"一次性返回"（已踩坑并修复）。
 
 ## 本地开发
 
