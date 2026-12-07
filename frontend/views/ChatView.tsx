@@ -15,7 +15,8 @@
  * 异常处理：
  * 1. 接收超时：两个分片间隔超过 30s 主动断开（lib 内实现），报"回答超时"；
  * 2. 组件卸载：AbortController 中断进行中的请求，避免内存泄漏和状态错乱；
- * 3. 报错兜底 UI：失败后展示错误气泡 + "重试"按钮，一键重发上一次的问题。
+ * 3. 手动停止：生成中点击"停止生成"按钮中止流，保留已生成的部分内容；
+ * 4. 报错兜底 UI：失败后展示错误气泡 + "重试"按钮，一键重发上一次的问题。
  *
  * TODO(二期)：多轮对话上下文；消息历史本地缓存
  */
@@ -114,6 +115,25 @@ export default function ChatView() {
     }
   }
 
+  /**
+   * 停止生成：abort 当前的 fetch 流。
+   * lib 内的超时计时器与 reader 会在 finally 中清理；
+   * catch 分支检测到 signal.aborted 会静默忽略，因此只需在这里收尾 UI。
+   */
+  function handleStop() {
+    abortRef.current?.abort();
+    setAsking(false);
+    // 已生成的部分内容原样保留；若一个字都还没生成，给个"已停止"提示，避免留空气泡
+    setMessages((prev) => {
+      const next = [...prev];
+      const last = next[next.length - 1];
+      if (last?.role === "assistant" && !last.content) {
+        next[next.length - 1] = { role: "assistant", content: "（已停止生成）" };
+      }
+      return next;
+    });
+  }
+
   return (
     <div className="flex h-[calc(100vh-8.5rem)] flex-col space-y-4">
       {/* 页面标题 */}
@@ -164,14 +184,25 @@ export default function ChatView() {
           placeholder="问问它今天干了什么…（Enter 发送，Shift+Enter 换行）"
           className="flex-1 resize-none rounded-2xl border border-orange-100 bg-white px-4 py-3 text-sm text-stone-700 shadow-sm placeholder:text-stone-400 focus:border-orange-300 focus:outline-none focus:ring-2 focus:ring-orange-200"
         />
-        <button
-          type="button"
-          onClick={() => handleSend()}
-          disabled={asking || !input.trim()}
-          className="rounded-2xl bg-orange-400 px-6 py-3 text-sm font-medium text-white shadow-sm transition-colors hover:bg-orange-500 disabled:cursor-not-allowed disabled:bg-orange-200"
-        >
-          {asking ? "回忆中…" : "发送"}
-        </button>
+        {/* 生成中显示"停止生成"，空闲时显示"发送"（无输入时禁用） */}
+        {asking ? (
+          <button
+            type="button"
+            onClick={handleStop}
+            className="rounded-2xl border border-orange-300 bg-white px-6 py-3 text-sm font-medium text-orange-500 shadow-sm transition-colors hover:bg-orange-50"
+          >
+            停止生成
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => handleSend()}
+            disabled={!input.trim()}
+            className="rounded-2xl bg-orange-400 px-6 py-3 text-sm font-medium text-white shadow-sm transition-colors hover:bg-orange-500 disabled:cursor-not-allowed disabled:bg-orange-200"
+          >
+            发送
+          </button>
+        )}
       </section>
     </div>
   );
